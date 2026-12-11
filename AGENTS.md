@@ -43,6 +43,10 @@ python -m unittest discover tests -v
 TLSP_TEST_PYTHON=/path/to/venv/bin/python TLSP_TEST_TILELANG=/path/to/tilelang \
   python -m unittest tests.test_integration -v
 
+# Intel XPU analysis cases (TileLang >= 0.1.16 built with USE_XPU=ON + PyTorch XPU)
+TLSP_TEST_PYTHON=/path/to/xpu-venv/bin/python TLSP_TEST_XPU=1 \
+  python -m unittest tests.test_integration.TestXPUIntegration -v
+
 # Real CUDA-GDB acceptance (Linux + NVIDIA GPU; skipped without TLSP_TEST_CUDA_GDB)
 TLSP_TEST_PYTHON=/path/to/venv/bin/python TLSP_TEST_TILELANG=/path/to/tilelang \
   TLSP_TEST_CUDA_GDB=/usr/local/cuda/bin/cuda-gdb \

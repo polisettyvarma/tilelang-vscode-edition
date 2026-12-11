@@ -10,6 +10,9 @@ Gated by environment variables (tests skip cleanly without them):
     A plain ``pip install tilelang==0.1.13`` environment works: set only
     TLSP_TEST_PYTHON and leave TLSP_TEST_TILELANG unset (this is what CI does).
 
+    TLSP_TEST_XPU=1     also run the Intel XPU cases (TileLang >= 0.1.16 built
+                        with USE_XPU=ON, plus an XPU build of PyTorch)
+
 On a machine without CUDA, use target "c" (these fixtures are CUDA-free).
 """
 
@@ -24,6 +27,7 @@ FIXTURES = os.path.join(REPO_ROOT, "tests", "fixtures")
 
 TEST_PYTHON = os.environ.get("TLSP_TEST_PYTHON")
 TILELANG_PATH = os.environ.get("TLSP_TEST_TILELANG")
+TEST_XPU = os.environ.get("TLSP_TEST_XPU") == "1"
 
 
 def _child_env(extra=None):
@@ -164,6 +168,58 @@ class TestAnalyzerIntegration(unittest.TestCase):
                 hint_lines(span, kind),
                 f"{kind} lines differ between tracer and span modes",
             )
+
+
+@unittest.skipUnless(TEST_PYTHON and TEST_XPU, "TLSP_TEST_PYTHON / TLSP_TEST_XPU=1 not set")
+class TestXPUIntegration(unittest.TestCase):
+    def test_elementwise_xpu_simt(self):
+        r = run_analyzer_once("elementwise_add.py", target="xpu")
+        self.assertEqual(r["meta"]["mode"], "full")
+        self.assertEqual(r["diagnostics"], [])
+        self.assertEqual(hint_lines(r, "alloc"), [15, 16, 17, 18])
+        self.assertEqual(hint_lines(r, "op"), [20, 21, 24, 25])
+        kernel = [h for h in r["hints"] if h["kind"] == "kernel"]
+        self.assertEqual(len(kernel), 1)
+        # XPU keeps SIMT thread binding, unlike the serial c lowering.
+        self.assertEqual(kernel[0]["label"], "⟨grid (32, 32), threads=128⟩")
+        c_local = [h for h in r["hints"] if h.get("buffer") == "C_local"]
+        self.assertTrue(any("thread: 128" in (h.get("detail") or "") for h in c_local))
+
+    def test_gemm_xpu_hints_on_source_lines(self):
+        # The fixture's decorator pins target="xpu"; the CLI default is cuda.
+        r = run_analyzer_once("xpu_gemm.py", target="cuda")
+        self.assertEqual(r["meta"]["mode"], "full")
+        self.assertEqual(r["diagnostics"], [])
+        kernel = [h for h in r["hints"] if h["kind"] == "kernel"]
+        self.assertEqual([h["label"] for h in kernel], ["⟨grid (8, 8), threads=256⟩"])
+        # Statement-rewriting XPU passes are skipped: the shared buffers and
+        # copies the user wrote keep their hints, and the gemm stays on its line.
+        self.assertEqual(hint_lines(r, "alloc"), [11, 12, 13])
+        self.assertEqual(hint_lines(r, "op"), [14, 16, 17, 18, 19])
+        gemm = [h for h in r["hints"] if h["kind"] == "op" and h["line"] == 18]
+        self.assertTrue(gemm and gemm[0]["label"].startswith("⟨gemm:"))
+        c_local = [h for h in r["hints"] if h.get("buffer") == "C_local"]
+        self.assertTrue(any("thread: 256" in (h.get("detail") or "") for h in c_local))
+
+    def test_data_race_xpu(self):
+        r = run_analyzer_once("data_race.py", target="xpu", extra_env={"TILELANG_ENABLE_DATA_RACE_CHECK": "1"})
+        self.assertEqual(r["meta"]["mode"], "full")
+        warnings_ = [d for d in r["diagnostics"] if d["severity"] == "warning"]
+        self.assertEqual([w["line"] for w in warnings_], [21])
+        self.assertIn("C_local", warnings_[0]["message"])
+
+    def test_xpu_prologue_stages(self):
+        code = (
+            "from tlsp.prologue import build_target, prologue_stages\n"
+            "stages, warns = prologue_stages(build_target('xpu'))\n"
+            "assert not warns, warns\n"
+            "names = [n for n, _ in stages]\n"
+            "assert names[:3] == ['BindTarget', 'LegalizeCUDAScopes', 'MaterializeKernelLaunch'], names\n"
+            "assert names[-1] == 'LayoutInference', names\n"
+            "assert 'GemmGlobalOperands' not in names, names\n"
+        )
+        proc = subprocess.run([TEST_PYTHON, "-c", code], capture_output=True, text=True, env=_child_env(), timeout=180)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
 
 
 # ---------------------------------------------------------------------------

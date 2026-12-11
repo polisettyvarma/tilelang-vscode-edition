@@ -85,6 +85,12 @@ The analysis target is resolved independently in this order:
 3. A literal `@tilelang.jit(target=...)` decorator.
 4. The server `--target` default, which is `cuda` when unset.
 
+Supported targets are `cuda`, `c`, `llvm`, `metal`, `webgpu` and, with TileLang 0.1.16+ built
+with `USE_XPU=ON`, the experimental Intel GPU target `xpu`. On an Intel-only machine, pin
+`@tilelang.jit(target="xpu")` or pass `["--target", "xpu"]` in `tilelang.serverArgs`. XPU
+analysis skips the XPU passes that fold `T.copy(global -> shared)` into the gemm, so hints stay
+on the copies and shared buffers in the source; fragment layouts match what the kernel compiles.
+
 Missing required parameters produce a diagnostic requesting a `<typecheck>` directive. Symbolic
 variables declared with `T.const("M, N")` may remain unbound.
 

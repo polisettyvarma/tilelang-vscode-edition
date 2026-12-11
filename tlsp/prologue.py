@@ -1,7 +1,8 @@
 """Build the target and the defensive prologue pass list (through LayoutInference).
 
 Stage lists mirror ``tilelang/cuda/pipeline.py``, ``tilelang/cpu/pipeline.py``,
-``tilelang/metal/pipeline.py`` and ``tilelang/webgpu/pipeline.py`` — truncated
+``tilelang/metal/pipeline.py``, ``tilelang/webgpu/pipeline.py`` and
+``tilelang/xpu/pipeline.py`` — truncated
 right after LayoutInference, which is where ``layout_map`` annotations land.
 
 Every pass is constructed inside try/except: installed builds can lag the
@@ -24,7 +25,14 @@ def _determine_target(target_str: str):
 
 def build_target(target_str: str):
     """Resolve a target string ('cuda', 'c', 'llvm', 'metal', ...) to a Target
-    with a canonical host, the way engine/lower.py does."""
+    with a canonical host, the way TileLang's lowering does."""
+    try:  # 0.1.16+: targets resolve through the backend registry
+        from tilelang.backend.module import create_backend_context
+    except ImportError:
+        create_backend_context = None
+    if create_backend_context is not None:
+        return create_backend_context(target_str, None, "auto").target
+
     from tilelang import tvm
     from tilelang.engine.lower import canon_target_host
 
@@ -71,6 +79,10 @@ def prologue_stages(target) -> tuple[list[tuple[str, Any]], list[str]]:
 
     T = tilelang.transform
     kind = str(getattr(getattr(target, "kind", None), "name", "") or "")
+
+    if kind == "xpu":
+        _xpu_stages(target, helpers, add, warnings)
+        return stages, warnings
 
     add("BindTarget", lambda: tirx.transform.BindTarget(target))
     # c/llvm lower kernel launches to serial loops (tilelang/cpu/pipeline.py);
@@ -122,3 +134,63 @@ def prologue_stages(target) -> tuple[list[tuple[str, Any]], list[str]]:
 
     add("LayoutInference", lambda: T.LayoutInference())
     return stages, warnings
+
+
+def _xpu_stages(target, helpers, add: Callable[[str, Callable[[], Any]], None], warnings: list[str]) -> None:
+    """XPU prologue: ``XPUPassPipelineBody`` up to LayoutInference.
+
+    The XPU passes that rewrite user-visible statements are left out:
+    GemmGlobalOperands and DirectGlobalReads fold ``T.copy(global -> shared)``
+    away, and StagePipelinedCopies / DirectOutputCopies restructure the copies.
+    With them, the gemm's span moves to the ``T.Pipelined`` line and the shared
+    buffers and copies the user wrote lose their hints. Fragment layouts, which
+    is what the hints are for, come out the same either way.
+    """
+    import tilelang
+    from tvm import tirx
+
+    T = tilelang.transform
+    try:
+        import tilelang.xpu.transform as X
+    except Exception as exc:
+        warnings.append(f"XPU backend unavailable in this TileLang build: {exc}")
+        X = None
+
+    def xpu(name: str):
+        return getattr(X, name)()
+
+    add("BindTarget", lambda: tirx.transform.BindTarget(target))
+    add("LegalizeCUDAScopes", lambda: xpu("LegalizeCUDAScopes"))
+    add(
+        "MaterializeKernelLaunch",
+        lambda: T.MaterializeKernelLaunch(
+            lower_grid_binding=True, lower_thread_binding=True, default_threads=128, unsupported_annotations=["cluster_dims"]
+        ),
+    )
+    try:
+        if helpers["force_let_inline"]():
+            add("LetInline", lambda: T.LetInline())
+    except Exception:
+        pass
+    add("AddWrapperForSingleBufStore", lambda: T.AddWrapperForSingleBufStore())
+    add("LegalizeNegativeIndex", lambda: T.LegalizeNegativeIndex())
+    try:
+        if helpers["enable_race_check"]():
+            add("VerifyParallelLoop", lambda: T.VerifyParallelLoop())
+    except Exception:
+        pass
+    add("InjectAssumes", lambda: T.InjectAssumes())
+    add("Simplify", lambda: T.Simplify())
+    add("CanonicalizeLegacyReducer", lambda: T.CanonicalizeLegacyReducer())
+    add("IfStmtBinding", lambda: T.IfStmtBinding())
+    add("DisablePipelineForIrregularLoop", lambda: T.DisablePipelineForIrregularLoop())
+    add("PipelinePlanning", lambda: T.PipelinePlanning())
+    add("InjectSoftwarePipeline", lambda: T.InjectSoftwarePipeline())
+    add("Simplify#2", lambda: T.Simplify())
+    try:
+        # Retries LayoutInference with row-consistent GEMM splits on conflicts.
+        from tilelang.xpu.pipeline import _infer_layouts
+
+        add("LayoutInference", lambda: _infer_layouts)
+    except Exception:
+        add("LayoutInference", lambda: T.LayoutInference())

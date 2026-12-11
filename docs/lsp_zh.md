@@ -81,6 +81,12 @@ analyzer 需要具体的 kernel 实参才能展开 TIR。无法推断实参时�
 3. 字面量 `@tilelang.jit(target=...)` 装饰器。
 4. 服务参数 `--target` 的默认值；未设置时为 `cuda`。
 
+支持的 target 为 `cuda`、`c`、`llvm`、`metal`、`webgpu`；使用 `USE_XPU=ON` 构建的 TileLang
+0.1.16+ 还支持实验性的 Intel GPU target `xpu`。在只有 Intel GPU 的机器上，可固定
+`@tilelang.jit(target="xpu")`，或在 `tilelang.serverArgs` 中传入 `["--target", "xpu"]`。XPU 分析会跳过把
+`T.copy(global -> shared)` 并入 gemm 的 XPU pass，使提示保留在源码中的 copy 和 shared buffer 上；
+fragment 布局与实际编译结果一致。
+
 缺少必需参数时会产生要求补充 `<typecheck>` 的诊断。通过 `T.const("M, N")` 声明的
 符号变量可以保持未绑定。
 
