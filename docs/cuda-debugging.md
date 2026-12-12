@@ -81,7 +81,7 @@ definitions or paths.
 
 ```text
 VS Code
-  └─ TileLang: Debug CUDA Kernel
+  └─ TileLang: Debug Kernel
        └─ cuda-gdb DAP from Nsight VSCE
             └─ cuda-gdb
                  └─ python -m tlsp.debug --debug-dir .tlsp/debug -- kernel.py
@@ -122,12 +122,12 @@ VS Code
 
 3. Open a Python script that actually executes a kernel, not merely one that defines it. Set a
    breakpoint with F9 on `with T.Kernel(...)`, `T.copy(...)`, or a device computation line.
-4. Run **TileLang: Debug CUDA Kernel** from the Command Palette or editor menu. Do not use a
+4. Run **TileLang: Debug Kernel** from the Command Palette or editor menu. Do not use a
    regular Python debugger configuration.
 5. If a framework kernel stops first, continue to the TileLang kernel. Inspect CUDA focus,
    `threadIdx`, local variables, registers, and disassembly. This session debugs device code,
    not Python host-interpreter stepping.
-6. Run **TileLang: Open Generated CUDA Source** to inspect the `.c` and `.cu` artifacts. The
+6. Run **TileLang: Open Generated Kernel Source** to inspect the `.c` and `.cu` artifacts. The
    command searches `.tlsp/debug/generated` recursively and offers multiple files in
    modification-time order.
 
@@ -231,7 +231,7 @@ When `TLSP_TEST_CUDA_GDB` is unset, the test is explicitly skipped.
 - Step through device code and confirm that the editor shows the original Python file rather
   than a temporary `.cu` file. Do not expect monotonically increasing lines: loops can return
   to their loop line, and generated barriers or scaffolding can map to the function entry.
-- Confirm that **Open Generated CUDA Source** finds JIT `.c` and NVCC `.cu` files.
+- Confirm that **Open Generated Kernel Source** finds JIT `.c` and NVCC `.cu` files.
 - If the breakpoint misses, inspect generated `#line` directives first. After the target kernel
   loads, run `-exec break /path/to/kernel.py:42` in the Debug Console to distinguish a pending
   breakpoint issue from missing device line information.

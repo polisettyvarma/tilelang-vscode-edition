@@ -72,7 +72,7 @@ kernel 可能先停；继续到目标 TileLang kernel，或关闭该选项后仅
 
 ```text
 VS Code
-  └─ TileLang: Debug CUDA Kernel
+  └─ TileLang: Debug Kernel
        └─ Nsight VSCE 的 cuda-gdb DAP
             └─ cuda-gdb
                  └─ python -m tlsp.debug --debug-dir .tlsp/debug -- kernel.py
@@ -95,10 +95,10 @@ VS Code
 1. 在 Linux GPU 端安装 CUDA Toolkit 和 Nsight，并让 `tilelang.pythonPath` 指向能导入
    TileLang/tlsp 的解释器。Remote-SSH/WSL 时这些组件都必须位于远端。
 2. 打开 kernel Python 文件，在 `with T.Kernel(...)`、`T.copy(...)` 或设备计算语句上按 F9。
-3. 执行 **TileLang: Debug CUDA Kernel**。
+3. 执行 **TileLang: Debug Kernel**。
 4. 若先停在框架 kernel，Continue 到 TileLang kernel；随后检查 CUDA focus、`threadIdx`、
    局部变量、寄存器和 disassembly。这里调试的是设备代码，不是 Python 解释器宿主单步。
-5. 用 **TileLang: Open Generated CUDA Source** 对照本次 `.c` / `.cu` 产物；该命令会递归查找
+5. 用 **TileLang: Open Generated Kernel Source** 对照本次 `.c` / `.cu` 产物；该命令会递归查找
    `.tlsp/debug/generated`，有多个文件时按修改时间提供选择。
 
 设置项：`tilelang.debug.cudaGdbPath`、`deviceDebug`、`breakOnLaunch`、`args`、`extraEnv`、
@@ -161,7 +161,7 @@ export TLSP_TEST_CUDA_GDB=/usr/local/cuda/bin/cuda-gdb
 - 停住时执行 `info cuda kernels`、`info cuda threads`、`print threadIdx.x`；
 - 设备单步显示原始 Python 文件，而不是临时 `.cu`。不要要求行号始终递增：循环会回到
   循环行，屏障或其他合成语句可能映射到函数入口；
-- Open Generated CUDA Source 能找到 JIT `.c` 和 NVCC `.cu`；
+- Open Generated Kernel Source 能找到 JIT `.c` 和 NVCC `.cu`；
 - 若断点不命中，先检查生成源码的 `#line`，再在目标 kernel 加载后用 Debug Console 执行
   `-exec break /path/to/kernel.py:42`，区分 pending 断点问题与行表缺失问题。
 

@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { execFileSync, execSync } from 'child_process';
 import { buildCudaDebugConfiguration, findGeneratedSources, resolveDebugDirectory } from './cudaDebug';
+import { buildXpuDebugConfiguration, DEFAULT_GDB_ONEAPI_PATH, resolveDebugBackend } from './xpuDebug';
 import {
     LanguageClient,
     LanguageClientOptions,
@@ -37,7 +38,8 @@ export async function activate(context: vscode.ExtensionContext) {
         })
     );
 
-    // Command: debug the active Python script with CUDA-GDB (via Nsight VSCE).
+    // Command: debug the active Python script with CUDA-GDB (via Nsight VSCE)
+    // or, for XPU kernels, gdb-oneapi (via the C/C++ extension's cppdbg).
     context.subscriptions.push(
         vscode.commands.registerCommand('tilelang.debugKernel', () => startCudaDebug(context))
     );
@@ -234,16 +236,26 @@ function resolveExecutablePath(command: string): string {
 async function startCudaDebug(context: vscode.ExtensionContext): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.languageId !== 'python' || editor.document.uri.scheme !== 'file') {
-        void vscode.window.showErrorMessage('Open a Python kernel file to start a TileLang CUDA debug session.');
+        void vscode.window.showErrorMessage('Open a Python kernel file to start a TileLang debug session.');
         return;
     }
     if (editor.document.isDirty && !(await editor.document.save())) {
         return;
     }
+    const backend = resolveDebugBackend(
+        vscode.workspace.getConfiguration('tilelang').get<string>('debug.backend', 'auto'),
+        editor.document.getText()
+    );
     if (process.platform !== 'linux') {
         void vscode.window.showErrorMessage(
-            'TileLang CUDA debugging needs a Linux host with an NVIDIA GPU (use Remote-SSH or WSL from this machine).'
+            backend === 'xpu'
+                ? 'TileLang XPU debugging needs a Linux host with an Intel GPU (use Remote-SSH or WSL from this machine).'
+                : 'TileLang CUDA debugging needs a Linux host with an NVIDIA GPU (use Remote-SSH or WSL from this machine).'
         );
+        return;
+    }
+    if (backend === 'xpu') {
+        await startXpuDebug(context, editor);
         return;
     }
 
@@ -331,6 +343,112 @@ async function startCudaDebug(context: vscode.ExtensionContext): Promise<void> {
     }
 }
 
+const CPPTOOLS_EXTENSION_ID = 'ms-vscode.cpptools';
+
+/** gdb-oneapi from the setting, else oneAPI's default location, else PATH. */
+function resolveGdbOneapiPath(configured: string): string {
+    const explicit = configured.trim();
+    if (explicit) {
+        return resolveExecutablePath(explicit);
+    }
+    if (fs.existsSync(DEFAULT_GDB_ONEAPI_PATH)) {
+        return DEFAULT_GDB_ONEAPI_PATH;
+    }
+    return resolveExecutablePath('gdb-oneapi');
+}
+
+async function startXpuDebug(context: vscode.ExtensionContext, editor: vscode.TextEditor): Promise<void> {
+    const cpptools = vscode.extensions.getExtension(CPPTOOLS_EXTENSION_ID);
+    if (!cpptools) {
+        outputChannel.appendLine('XPU debugging unavailable: the C/C++ extension (ms-vscode.cpptools) is not installed.');
+        const action = await vscode.window.showErrorMessage(
+            'XPU debugging needs the Microsoft C/C++ extension (debug type "cppdbg") to drive gdb-oneapi.',
+            'Open Extensions'
+        );
+        if (action === 'Open Extensions') {
+            await vscode.commands.executeCommand('workbench.extensions.search', CPPTOOLS_EXTENSION_ID);
+        }
+        return;
+    }
+
+    const config = vscode.workspace.getConfiguration('tilelang');
+    const gdbPath = resolveGdbOneapiPath(config.get<string>('debug.gdbOneapiPath', ''));
+    if (!path.isAbsolute(gdbPath) || !fs.existsSync(gdbPath)) {
+        outputChannel.appendLine(`XPU debugging unavailable: gdb-oneapi not found (${gdbPath}).`);
+        void vscode.window.showErrorMessage(
+            'TileLang: gdb-oneapi was not found. Install the Intel Distribution for GDB (oneAPI) or set tilelang.debug.gdbOneapiPath.'
+        );
+        return;
+    }
+
+    const scriptPath = editor.document.uri.fsPath;
+    const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
+    const pythonPath = resolveExecutablePath(resolvePythonPath(config.get<string>('pythonPath', 'python')));
+    const debugDir = getDebugDir(folder, path.dirname(scriptPath));
+    const debugConfig = buildXpuDebugConfiguration({
+        scriptPath,
+        pythonPath,
+        cwd: folder?.uri.fsPath ?? path.dirname(scriptPath),
+        debugDir,
+        scriptArgs: config.get<string[]>('debug.args', []),
+        deviceDebug: config.get<boolean>('debug.deviceDebug', true),
+        gdbPath,
+        serverModuleRoot: getServerModulePath(context),
+        inheritedPythonPath: process.env['PYTHONPATH'],
+        extraEnv: config.get<Record<string, string>>('debug.extraEnv', {}),
+    });
+
+    // The probe runs without ZET_ENABLE_PROGRAM_DEBUGGING: it only checks the
+    // Python side, and Level Zero hides the GPU when kernel debug mode is off.
+    const probeEnvironment = { ...process.env };
+    for (const entry of debugConfig.environment as Array<{ name: string; value: string }>) {
+        if (entry.name !== 'ZET_ENABLE_PROGRAM_DEBUGGING') {
+            probeEnvironment[entry.name] = entry.value;
+        }
+    }
+    const probe = [
+        'import tlsp',
+        'import tilelang',
+        'from tilelang.transform import PassConfigKey',
+        "assert hasattr(PassConfigKey, 'TL_EMIT_LINE_DIRECTIVES'), 'TileLang >= 0.1.15 with tl.emit_line_directives is required'",
+        "assert hasattr(PassConfigKey, 'XPU_KERNELS_OUTPUT_DIR'), 'a TileLang build that keeps XPU debug information is required'",
+        'import torch',
+        "assert torch.xpu.is_available(), 'torch.xpu is not available'",
+    ].join('; ');
+    try {
+        execFileSync(pythonPath, ['-c', probe], { env: probeEnvironment, stdio: 'pipe', timeout: 60000 });
+        outputChannel.appendLine('XPU debug pre-flight check: tlsp, TileLang XPU debug builds, and torch.xpu are available.');
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        outputChannel.appendLine(`XPU debug pre-flight check FAILED: ${message}`);
+        const action = await vscode.window.showErrorMessage(
+            'TileLang: the selected Python cannot provide tlsp, a TileLang build with XPU debug support, and torch.xpu. Check tilelang.pythonPath and Output.',
+            'Show Output'
+        );
+        if (action === 'Show Output') {
+            outputChannel.show();
+        }
+        return;
+    }
+
+    outputChannel.appendLine(
+        `Starting XPU debug session (${gdbPath}): ${pythonPath} ${debugConfig.args.join(' ')}\n  cwd: ${debugConfig.cwd}\n  generated: ${debugDir}/generated`
+    );
+    try {
+        const started = await vscode.debug.startDebugging(folder, debugConfig);
+        if (!started) {
+            outputChannel.appendLine('XPU debug session did not start; inspect the Debug Console for details.');
+            void vscode.window.showErrorMessage(
+                'TileLang: the XPU debug session did not start. Check the TileLang LSP and Debug Console output.'
+            );
+        }
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        outputChannel.appendLine(`Failed to start XPU debug session: ${message}`);
+        void vscode.window.showErrorMessage(`TileLang: failed to start XPU debug session: ${message}`);
+    }
+}
+
 async function openGeneratedSource(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     const folder = editor
@@ -341,7 +459,7 @@ async function openGeneratedSource(): Promise<void> {
     const entries = findGeneratedSources(generatedDir);
     if (!entries.length) {
         void vscode.window.showInformationMessage(
-            'TileLang: no generated source yet. Run "TileLang: Debug CUDA Kernel" first.'
+            'TileLang: no generated source yet. Run "TileLang: Debug Kernel" first.'
         );
         return;
     }
@@ -354,7 +472,7 @@ async function openGeneratedSource(): Promise<void> {
                 description: new Date(entry.mtime).toLocaleString(),
                 entry,
             })),
-            { placeHolder: 'Generated CUDA source' }
+            { placeHolder: 'Generated kernel source' }
         );
         if (!picked) {
             return;

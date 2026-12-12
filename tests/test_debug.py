@@ -131,6 +131,48 @@ class TestMergeDebugOptions(unittest.TestCase):
         self.assertEqual(merged["compile_flags"], ["-G"])
 
 
+class TestXPUMergeDebugOptions(unittest.TestCase):
+    XPU = tlsp_debug.BACKENDS["xpu"]
+
+    def _merge(self, kwargs, **overrides):
+        options = {"device_debug": True, "generated_dir": "/tmp/tlsp-debug/generated", "backend": self.XPU}
+        options.update(overrides)
+        keys = {
+            "TL_EMIT_LINE_DIRECTIVES": "tl.emit_line_directives",
+            "CUDA_KERNELS_OUTPUT_DIR": "cuda.kernels_output_dir",
+            "XPU_KERNELS_OUTPUT_DIR": "xpu.kernels_output_dir",
+        }
+        with mock.patch.object(tlsp_debug, "_pass_config_key", side_effect=keys.get), mock.patch.object(
+            tlsp_debug, "_supports_line_directive_levels", return_value=True
+        ):
+            return tlsp_debug.merge_debug_options(kwargs, **options)
+
+    def test_device_debug_adds_g_o0_and_xpu_output_dir(self):
+        merged = self._merge({"compile_flags": "-O3"})
+        self.assertEqual(merged["compile_flags"], ["-O3", "-g", "-O0"])
+        self.assertEqual(
+            merged["pass_configs"],
+            {"tl.emit_line_directives": 2, "xpu.kernels_output_dir": "/tmp/tlsp-debug/generated"},
+        )
+        self.assertNotIn("cuda.kernels_output_dir", merged["pass_configs"])
+
+    def test_existing_debug_flag_is_kept_as_given(self):
+        merged = self._merge({"compile_flags": ["-g"]})
+        self.assertEqual(merged["compile_flags"], ["-g"])
+
+    def test_line_only_uses_line_tables(self):
+        merged = self._merge({}, device_debug=False)
+        self.assertEqual(merged["compile_flags"], ["-gline-tables-only"])
+        existing = self._merge({"compile_flags": "-g"}, device_debug=False)
+        self.assertEqual(existing["compile_flags"], "-g")
+
+    def test_never_adds_nvcc_flags(self):
+        for device_debug in (True, False):
+            flags = self._merge({}, device_debug=device_debug)["compile_flags"]
+            self.assertNotIn("-G", flags)
+            self.assertNotIn("-lineinfo", flags)
+
+
 class TestRunnerArguments(unittest.TestCase):
     def test_script_and_arguments_after_separator(self):
         args = tlsp_debug.parse_runner_args(["--debug-dir", "out", "--", "kernel.py", "--foo", "bar"])
@@ -142,6 +184,12 @@ class TestRunnerArguments(unittest.TestCase):
         args = tlsp_debug.parse_runner_args(["kernel.py", "--foo"])
         self.assertEqual(args.script, "kernel.py")
         self.assertEqual(args.args, ["--foo"])
+
+    def test_backend_defaults_to_cuda(self):
+        self.assertEqual(tlsp_debug.parse_runner_args(["kernel.py"]).backend, "cuda")
+        self.assertEqual(tlsp_debug.parse_runner_args(["--backend", "xpu", "--", "kernel.py"]).backend, "xpu")
+        with self.assertRaises(SystemExit):
+            tlsp_debug.parse_runner_args(["--backend", "rocm", "--", "kernel.py"])
 
     def test_switches(self):
         args = tlsp_debug.parse_runner_args(["--no-device-debug", "--no-line-directives", "--keep-cache", "--", "kernel.py"])
@@ -155,7 +203,7 @@ class TestRunnerArguments(unittest.TestCase):
 
 
 class TestDebugRunnerEndToEnd(unittest.TestCase):
-    def _write_fake_project(self, root: Path, *, line_directives: bool = True) -> Path:
+    def _write_fake_project(self, root: Path, *, line_directives: bool = True, xpu_output_dir: bool = False) -> Path:
         package = root / "tilelang"
         package.mkdir()
         (package / "__init__.py").write_text("from .jit import jit, compile\n")
@@ -172,8 +220,9 @@ class TestDebugRunnerEndToEnd(unittest.TestCase):
         line_keys = '    TL_EMIT_LINE_DIRECTIVES = "tl.emit_line_directives"\n' if line_directives else ""
         if line_directives:
             (package / "env.py").write_text("def parse_int_level(value, name):\n    return int(value)\n")
+        xpu_key = '    XPU_KERNELS_OUTPUT_DIR = "xpu.kernels_output_dir"\n' if xpu_output_dir else ""
         (package / "transform.py").write_text(
-            "class PassConfigKey:\n" + line_keys + '    CUDA_KERNELS_OUTPUT_DIR = "cuda.kernels_output_dir"\n'
+            "class PassConfigKey:\n" + line_keys + '    CUDA_KERNELS_OUTPUT_DIR = "cuda.kernels_output_dir"\n' + xpu_key
         )
         script = root / "probe.py"
         script.write_text(
@@ -188,6 +237,7 @@ class TestDebugRunnerEndToEnd(unittest.TestCase):
             "print('ARGV', sys.argv)\n"
             "print('ENV', os.environ.get('TILELANG_ENABLE_IR_SPAN'), os.environ.get('TILELANG_DISABLE_CACHE'))\n"
             "print('LINE_ENV', os.environ.get('TILELANG_EMIT_LINE_DIRECTIVES'))\n"
+            "print('ZET_ENV', os.environ.get('ZET_ENABLE_PROGRAM_DEBUGGING'))\n"
         )
         return script
 
@@ -198,6 +248,7 @@ class TestDebugRunnerEndToEnd(unittest.TestCase):
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["TILELANG_ENABLE_IR_SPAN"] = "0"
         env["TILELANG_DISABLE_CACHE"] = "0"
+        env.pop("ZET_ENABLE_PROGRAM_DEBUGGING", None)
         return subprocess.run(
             # Disable site hooks so an editable real TileLang cannot shadow the fake package.
             [sys.executable, "-S", "-m", "tlsp.debug", "--debug-dir", str(debug_dir), *runner_args, "--", str(script), "--flag"],
@@ -256,6 +307,42 @@ class TestDebugRunnerEndToEnd(unittest.TestCase):
             self.assertIn("JIT", fallback.stdout)
             self.assertIn("LINE_ENV 0", fallback.stdout)
             self.assertNotIn("tl.emit_line_directives", fallback.stdout)
+
+    def test_xpu_backend_uses_icpx_flags_output_dir_and_level_zero_debugging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = self._write_fake_project(root, xpu_output_dir=True)
+            debug_dir = (root / "debug").resolve()
+            proc = self._run_launcher(root, script, debug_dir, "--backend", "xpu")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            jit_line = next(line for line in proc.stdout.splitlines() if line.startswith("JIT "))
+            compile_line = next(line for line in proc.stdout.splitlines() if line.startswith("COMPILE "))
+            self.assertIn("'-g', '-O0'", jit_line)
+            self.assertNotIn("'-G'", jit_line)
+            self.assertIn("'xpu.kernels_output_dir'", jit_line)
+            self.assertNotIn("cuda.kernels_output_dir", jit_line)
+            self.assertIn("'-O3', '-g', '-O0'", compile_line)
+            self.assertIn("ZET_ENV 1", proc.stdout)
+            self.assertIn("backend: xpu (gdb-oneapi)", proc.stderr)
+            self.assertIn("device debug info: -g -O0", proc.stderr)
+
+    def test_xpu_backend_refuses_tilelang_without_debug_builds(self):
+        # Without XPU_KERNELS_OUTPUT_DIR, TileLang drops -g in the IGC build.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = self._write_fake_project(root)
+            proc = self._run_launcher(root, script, (root / "debug").resolve(), "--backend", "xpu")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("XPU_KERNELS_OUTPUT_DIR", proc.stderr)
+            self.assertNotIn("JIT", proc.stdout)
+
+    def test_cuda_backend_leaves_level_zero_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = self._write_fake_project(root)
+            proc = self._run_launcher(root, script, (root / "debug").resolve())
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("ZET_ENV None", proc.stdout)
 
 
 if __name__ == "__main__":

@@ -84,9 +84,9 @@ npx --no-install vsce package
 
 1. 将 `tilelang.pythonPath` 设置为上述 Python 环境。
 2. 打开实际执行 kernel 的 Python 脚本，在 TileLang 设备语句上设置断点。
-3. 通过命令面板或编辑器菜单运行 **TileLang: Debug CUDA Kernel**。
+3. 通过命令面板或编辑器菜单运行 **TileLang: Debug Kernel**。
 4. 检查 CUDA kernel 和线程、单步执行设备代码，或通过
-   **TileLang: Open Generated CUDA Source** 查看生成的 `.c` 和 `.cu` 文件。
+   **TileLang: Open Generated Kernel Source** 查看生成的 `.c` 和 `.cu` 文件。
 
 启动器默认启用 Python 行映射和 `-G` 设备调试。将 `tilelang.debug.deviceDebug=false`
 可改为仅行号调试。关闭 `tilelang.debug.breakOnLaunch` 后，可以只依赖 Python 断点，
@@ -101,3 +101,4 @@ npx --no-install vsce package
 
 - [LSP 指南](./docs/lsp_zh.md)：使用方法、配置、工作原理和开发。
 - [CUDA 调试指南](./docs/cuda-debugging_zh.md)：安装配置、CLI、设计原理和使用限制。
+- [Intel XPU 调试指南](./docs/xpu-debugging.md)（实验性，英文）：`gdb-oneapi` 配置与当前状态。

@@ -24,13 +24,16 @@ instead of going dark. `tilelang_lsp_extension/` is the VS Code client extension
   - `static_fallback.py` — AST-only analysis used when tilelang is unavailable or breaks early
   - `protocol.py` — wire protocol between server and worker
   - `config.py` — static config extraction from source
-  - `debug.py` — CUDA-GDB launcher (`python -m tlsp.debug`) used by the extension's
-    "Debug CUDA Kernel" command; enables TileLang line directives, `-G`, cache isolation
-    and generated-source dumps. See `docs/cuda-debugging.md`.
+  - `debug.py` — device-debugger launcher (`python -m tlsp.debug`) used by the extension's
+    "Debug Kernel" command; enables TileLang line directives, `-G`, cache isolation
+    and generated-source dumps. `--backend xpu` uses `-g -O0`, `xpu.kernels_output_dir`
+    and `ZET_ENABLE_PROGRAM_DEBUGGING=1` for gdb-oneapi. See `docs/cuda-debugging.md`
+    and `docs/xpu-debugging.md`.
 - `tests/` — unittest suite + `fixtures/` (see gotchas below)
 - `tilelang_lsp_extension/` — VS Code extension (TypeScript)
   - `src/cudaDebug.ts` — pure Nsight launch configuration and generated-source discovery;
-    its Node tests live in `src/node-tests/` and run without VS Code or a GPU.
+    `src/xpuDebug.ts` — the `cppdbg` + gdb-oneapi configuration and backend detection.
+    Their Node tests live in `src/node-tests/` and run without VS Code or a GPU.
 
 ## Commands
 
@@ -77,7 +80,8 @@ npm ci && npm run compile && npm run lint && npm run test:cuda-debug
 - CUDA debugging requires TileLang >= 0.1.15 for Python line mapping. Normal jit/compile
   calls are covered; grouped autotune, direct JITKernel construction and compile
   subprocesses are not. GPU acceptance is opt-in through `TLSP_TEST_CUDA_GDB`; never
-  claim the skipped test proves cuda-gdb breakpoints or stepping work.
+  claim the skipped test proves cuda-gdb breakpoints or stepping work. XPU debugging
+  (gdb-oneapi) has no GPU acceptance test yet: breakpoints in XPU kernels are unverified.
 - `tilelang_lsp_extension/test.py` is a manual playground with **deliberate syntax
   errors** for probing diagnostics in the editor. It is excluded from pre-commit at the
   top level of `.pre-commit-config.yaml`; do not fix or delete it.

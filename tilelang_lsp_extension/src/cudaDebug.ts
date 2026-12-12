@@ -39,12 +39,21 @@ function setEnvironment(environment: Array<{ name: string; value: string }>, nam
     }
 }
 
-export function buildCudaDebugConfiguration(options: CudaDebugOptions): DebugConfiguration {
-    const environment: Array<{ name: string; value: string }> = [
+export type DebugEnvironment = Array<{ name: string; value: string }>;
+
+/** Debuggee environment shared by the CUDA and XPU launchers. */
+export function buildDebugEnvironment(
+    options: Pick<CudaDebugOptions, 'serverModuleRoot' | 'inheritedPythonPath' | 'extraEnv'>,
+    defaults: Record<string, string> = {}
+): DebugEnvironment {
+    const environment: DebugEnvironment = [
         { name: 'PYTHONUNBUFFERED', value: '1' },
         { name: 'TILELANG_DISABLE_CACHE', value: '1' },
         { name: 'TILELANG_ENABLE_IR_SPAN', value: '1' },
     ];
+    for (const [name, value] of Object.entries(defaults)) {
+        setEnvironment(environment, name, value);
+    }
     const extraEnv = options.extraEnv ?? {};
     const pythonPaths = [options.serverModuleRoot, extraEnv['PYTHONPATH'], options.inheritedPythonPath].filter(
         (value): value is string => Boolean(value)
@@ -57,12 +66,28 @@ export function buildCudaDebugConfiguration(options: CudaDebugOptions): DebugCon
             setEnvironment(environment, name, String(value));
         }
     }
+    return environment;
+}
 
+/** 'python -m tlsp.debug ...' arguments; `backend` is omitted for the CUDA default. */
+export function buildRunnerArgs(
+    options: Pick<CudaDebugOptions, 'debugDir' | 'deviceDebug' | 'scriptPath' | 'scriptArgs'>,
+    backend?: string
+): string[] {
     const runnerArgs = ['-m', 'tlsp.debug', '--debug-dir', options.debugDir];
+    if (backend) {
+        runnerArgs.push('--backend', backend);
+    }
     if (!options.deviceDebug) {
         runnerArgs.push('--no-device-debug');
     }
     runnerArgs.push('--', options.scriptPath, ...options.scriptArgs);
+    return runnerArgs;
+}
+
+export function buildCudaDebugConfiguration(options: CudaDebugOptions): DebugConfiguration {
+    const environment = buildDebugEnvironment(options);
+    const runnerArgs = buildRunnerArgs(options);
 
     const debugConfig: DebugConfiguration = {
         type: 'cuda-gdb',
@@ -90,6 +115,9 @@ export function buildCudaDebugConfiguration(options: CudaDebugOptions): DebugCon
     return debugConfig;
 }
 
+// .cu from NVCC, .c from host dumps, .cpp from icpx (XPU SYCL sources).
+const GENERATED_SOURCE_EXTENSIONS = ['.c', '.cu', '.cpp'];
+
 export function findGeneratedSources(generatedDir: string): GeneratedSource[] {
     if (!fs.existsSync(generatedDir)) {
         return [];
@@ -101,7 +129,7 @@ export function findGeneratedSources(generatedDir: string): GeneratedSource[] {
             const fsPath = path.join(directory, entry.name);
             if (entry.isDirectory()) {
                 visit(fsPath);
-            } else if (entry.isFile() && (entry.name.endsWith('.c') || entry.name.endsWith('.cu'))) {
+            } else if (entry.isFile() && GENERATED_SOURCE_EXTENSIONS.some((extension) => entry.name.endsWith(extension))) {
                 sources.push({
                     name: path.relative(generatedDir, fsPath),
                     fsPath,

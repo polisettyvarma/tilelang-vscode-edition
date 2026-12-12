@@ -105,3 +105,17 @@ test('finds JIT and NVCC source files recursively', () => {
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
+
+test('finds XPU SYCL sources but not their SPIR-V', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tlsp-xpu-debug-'));
+    try {
+        fs.writeFileSync(path.join(root, 'tilelang_xpu_kernel_abc.cpp'), '// sycl\n');
+        fs.writeFileSync(path.join(root, 'tilelang_xpu_kernel_abc.spv'), 'binary');
+        assert.deepEqual(
+            findGeneratedSources(root).map((source) => source.name),
+            ['tilelang_xpu_kernel_abc.cpp']
+        );
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});

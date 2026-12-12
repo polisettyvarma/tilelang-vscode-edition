@@ -50,12 +50,14 @@ See [the LSP guide](../docs/lsp.md) for configuration, `<typecheck>`, and target
 ### CUDA debugging
 
 Install Nsight, set a breakpoint on a TileLang device statement, and run
-**TileLang: Debug CUDA Kernel**. Use **TileLang: Open Generated CUDA Source** to inspect the
+**TileLang: Debug Kernel**. Use **TileLang: Open Generated Kernel Source** to inspect the
 generated `.c` and `.cu` files.
 
 The `tilelang.debug.*` settings control the `cuda-gdb` path, device debug information, launch
 stops, script arguments, environment variables, and generated-source directory. See the
-[CUDA debugging guide](../docs/cuda-debugging.md) for requirements and details.
+[CUDA debugging guide](../docs/cuda-debugging.md) for requirements and details. Intel GPU
+(`target="xpu"`) kernels use `gdb-oneapi`; see the experimental
+[Intel XPU debugging guide](../docs/xpu-debugging.md).
 
 ## Development
 

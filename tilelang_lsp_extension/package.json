@@ -1,7 +1,7 @@
 {
   "name": "tilelang-vscode-edition",
   "displayName": "TileLang VS Code Edition",
-  "description": "TileLang language support and CUDA device debugging in Visual Studio Code.",
+  "description": "TileLang language support and CUDA / Intel XPU device debugging in Visual Studio Code.",
   "repository": {
     "type": "git",
     "url": "https://github.com/tile-ai/tilelang-vscode-edition.git",
@@ -32,13 +32,13 @@
     "commands": [
       {
         "command": "tilelang.debugKernel",
-        "title": "Debug CUDA Kernel",
+        "title": "Debug Kernel",
         "category": "TileLang",
         "icon": "$(debug-alt)"
       },
       {
         "command": "tilelang.openGeneratedSource",
-        "title": "Open Generated CUDA Source",
+        "title": "Open Generated Kernel Source",
         "category": "TileLang",
         "icon": "$(file-code)"
       }
@@ -95,6 +95,26 @@
           },
           "description": "Environment variables for the TLSP server process, merged over the inherited environment (the analyzer subprocess inherits them). The default enables TileLang data-race diagnostics; remove that entry to opt out. Custom entries replace the whole default object."
         },
+        "tilelang.debug.backend": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "cuda",
+            "xpu"
+          ],
+          "default": "auto",
+          "enumDescriptions": [
+            "XPU when the script sets target=\"xpu\" (decorator, compile call or # <typecheck> directive), otherwise CUDA.",
+            "CUDA-GDB through NVIDIA Nsight VS Code Edition.",
+            "Intel GPUs: gdb-oneapi through the Microsoft C/C++ extension (experimental)."
+          ],
+          "description": "Device debugger used by the Debug Kernel command."
+        },
+        "tilelang.debug.gdbOneapiPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to gdb-oneapi used for XPU debugging. Leave empty to use /opt/intel/oneapi/debugger/latest/bin/gdb-oneapi or PATH."
+        },
         "tilelang.debug.cudaGdbPath": {
           "type": "string",
           "default": "",
@@ -103,12 +123,12 @@
         "tilelang.debug.deviceDebug": {
           "type": "boolean",
           "default": true,
-          "description": "Compile device code with -G so cuda-gdb can inspect locals and registers. Disable for faster line-only debugging with -lineinfo."
+          "description": "Compile device code with full debug information (-G on CUDA, -g -O0 on XPU) so the debugger can inspect locals and registers. Disable for faster line-only debugging (-lineinfo on CUDA, -gline-tables-only on XPU)."
         },
         "tilelang.debug.breakOnLaunch": {
           "type": "boolean",
           "default": true,
-          "description": "Stop at every kernel launch (cuda-gdb's break_on_launch application). CUDA-GDB stops at framework kernels too; continue until your TileLang kernel is reached, or disable this and rely on Python pending breakpoints."
+          "description": "CUDA only: stop at every kernel launch (cuda-gdb's break_on_launch application). CUDA-GDB stops at framework kernels too; continue until your TileLang kernel is reached, or disable this and rely on Python pending breakpoints."
         },
         "tilelang.debug.args": {
           "type": "array",
@@ -149,7 +169,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "lint": "eslint src",
-    "test:cuda-debug": "npm run compile && node --test out/node-tests/cudaDebug.test.js"
+    "test:cuda-debug": "npm run compile && node --test out/node-tests/cudaDebug.test.js out/node-tests/xpuDebug.test.js"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

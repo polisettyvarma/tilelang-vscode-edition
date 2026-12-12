@@ -87,16 +87,18 @@ For Remote-SSH or WSL, install the CUDA tools, Nsight, TileLang, and `tlsp` on t
 
 1. Set `tilelang.pythonPath` to the Python environment described above.
 2. Open a Python script that executes a kernel and set a breakpoint on a TileLang device statement.
-3. Run **TileLang: Debug CUDA Kernel** from the Command Palette or editor menu.
+3. Run **TileLang: Debug Kernel** from the Command Palette or editor menu.
 4. Inspect CUDA kernels and threads, step through device code, or use
-   **TileLang: Open Generated CUDA Source** to inspect the generated `.c` and `.cu` files.
+   **TileLang: Open Generated Kernel Source** to inspect the generated `.c` and `.cu` files.
 
 The launcher enables Python line mapping and `-G` device debugging by default. Set
 `tilelang.debug.deviceDebug=false` for line-only debugging. `tilelang.debug.breakOnLaunch` can be
 disabled to rely only on Python breakpoints instead of stopping at every kernel launch.
 
 See the [CUDA debugging guide](./docs/cuda-debugging.md) for configuration, direct `cuda-gdb`
-usage, source mapping, supported execution paths, and integration tests.
+usage, source mapping, supported execution paths, and integration tests. Kernels with
+`target="xpu"` are debugged on Intel GPUs with `gdb-oneapi` instead; see the experimental
+[Intel XPU debugging guide](./docs/xpu-debugging.md).
 
 ![CUDA debugging with a Python-source breakpoint](./tilelang_lsp_extension/assets/debug.png)
 
@@ -104,3 +106,4 @@ usage, source mapping, supported execution paths, and integration tests.
 
 - [LSP guide](./docs/lsp.md): usage, configuration, architecture, and development.
 - [CUDA debugging guide](./docs/cuda-debugging.md): setup, CLI, configuration, design, and limitations.
+- [Intel XPU debugging guide](./docs/xpu-debugging.md) (experimental): `gdb-oneapi` setup and status.
